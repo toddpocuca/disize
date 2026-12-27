@@ -11,7 +11,8 @@ RoxygenNote: 7.3.2
 Depends: R (>= 4.1.0)
 Imports:
     reformulas,
-    instantiate,
+    cmdstanr (>= 1.0.0),
+    instantiate (>= 0.2.4),
     Matrix,
     dplyr
 Suggests:

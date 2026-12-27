@@ -5,24 +5,32 @@
 #' @noRd
 split_formula <- function(design_formula) {
     # Extract terms
-    terms <- attr(terms(design_formula), "term.labels")
+    terms <- attr(stats$terms(design_formula), "term.labels")
 
-    # Identify random effects
-    re <- grepl("\\| ", terms)
+    # Identify fixed/random effects
+    effect_type <- ifelse(
+        grepl("\\|", terms),
+        "random",
+        "fixed"
+    )
 
     # Separate fixed- and random-effects terms
-    fixed <- NULL
-    if (any(!re)) {
-        fixed <- stats::formula(
-            paste0(" ~ 0 + ", paste(terms[!re], collapse = " + "))
-        )
+    fixed <- if ("fixed" %in% effect_type) {
+        terms[effect_type == "fixed"] |>
+            paste(collapse = " + ") |>
+            paste0("~ ", x = _) |>
+            stats$formula()
+    } else {
+        NULL
     }
 
-    random <- NULL
-    if (any(re)) {
-        random <- stats::formula(paste0(
-            " ~ 0 + ", paste(terms[re], collapse = " + ")
-        ))
+    random <- if ("random" %in% effect_type) {
+        paste0("(", terms[effect_type == "random"], ")") |>
+            paste(collapse = " + ") |>
+            paste0("~ 0 + ", x = _) |>
+            stats$formula()
+    } else {
+        NULL
     }
 
     list(
@@ -31,6 +39,7 @@ split_formula <- function(design_formula) {
         random = random
     )
 }
+
 
 #' @title Design-informed size factor estimation
 #'
@@ -70,7 +79,8 @@ disize <- function(
     history_size = 10L,
     n_threads = 1L,
     n_tries = 5L,
-    verbose = 3L) {
+    verbose = 3L
+) {
     # Argument Checks ----
     # Check design formula is correct
     if (!methods::is(design_formula, "formula")) {
@@ -223,12 +233,6 @@ disize <- function(
         package = "disize"
     )
 
-    # TEMPORARY UNTIL CMDSTANR CPP_OPTIONS REFACTOR ----
-    cpp_options <- model$.__enclos_env__$private$cpp_options_
-    cpp_options$stan_threads <- TRUE
-    model$.__enclos_env__$private$cpp_options_ <- cpp_options
-    # TEMPORARY UNTIL CMDSTANR CPP_OPTIONS REFACTOR ----
-
     if (3L <= verbose) {
         message(
             "Optimizing over initialization..."
@@ -273,7 +277,9 @@ disize <- function(
     # Compute estimated maximum ETA
     max_eta <- mean(sapply(inits, function(x) {
         x$time()$total
-    })) / 200 * n_iters
+    })) /
+        200 *
+        n_iters
 
     # Estimate model parameters ----
     options(cmdstanr_warn_inits = FALSE)
