@@ -19,7 +19,7 @@ split_formula <- function(design_formula) {
         terms[effect_type == "fixed"] |>
             paste(collapse = " + ") |>
             paste0("~ ", x = _) |>
-            stats$formula()
+            stats::formula()
     } else {
         NULL
     }
@@ -28,7 +28,7 @@ split_formula <- function(design_formula) {
         paste0("(", terms[effect_type == "random"], ")") |>
             paste(collapse = " + ") |>
             paste0("~ 0 + ", x = _) |>
-            stats$formula()
+            stats::formula()
     } else {
         NULL
     }
