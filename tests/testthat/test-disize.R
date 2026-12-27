@@ -16,15 +16,15 @@ test_that("simple-bulk", {
                 nonzero <- rbinom(1, 1, 0.1) == 1
 
                 if (nonzero) {
-                    return(tibble(
+                    tibble(
                         donor = 1:n_d,
                         q = rlnorm(n_d, meanlog = rnorm(1), sdlog = 0.5)
-                    ))
+                    )
                 } else {
-                    return(tibble(
+                    tibble(
                         donor = 1:n_d,
                         q = rlnorm(n_d, meanlog = rnorm(1), sdlog = 0.0)
-                    ))
+                    )
                 }
             })
         ) |>
@@ -100,15 +100,15 @@ test_that("simple-sc", {
                 nonzero <- rbinom(1, 1, 0.1) == 1
 
                 if (nonzero) {
-                    return(tibble(
+                    tibble(
                         donor = 1:n_d,
                         q = rlnorm(n_d, meanlog = rnorm(1), sdlog = 0.5)
-                    ))
+                    )
                 } else {
-                    return(tibble(
+                    tibble(
                         donor = 1:n_d,
                         q = rlnorm(n_d, meanlog = rnorm(1), sdlog = 0.0)
-                    ))
+                    )
                 }
             })
         ) |>

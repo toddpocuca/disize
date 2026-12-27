@@ -5,7 +5,7 @@
 #' @noRd
 split_formula <- function(design_formula) {
     # Extract terms
-    terms <- attr(stats$terms(design_formula), "term.labels")
+    terms <- attr(stats::terms(design_formula), "term.labels")
 
     # Identify fixed/random effects
     effect_type <- ifelse(
