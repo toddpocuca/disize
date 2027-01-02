@@ -9,9 +9,9 @@ functions {
     return -x_sq / (2 * lambda_sq) - log1p(lambda_sq);
   }
 
-  // Normal prior with a shared inverse-gamma variance integrated out
+  // Normal prior with a shared inverse-gamma variance profiled out (on the log scale)
   real multi_cauchy_lpdf(vector coefs, real tau) {
-    int n_coefs = num_elements(coefs); // # of coefficients sharing the variance
+    int n_coefs = num_elements(coefs);
     real x_sq = dot_self(coefs) / square(tau);
 
     // compute multivariate Cauchy log prior kernel
