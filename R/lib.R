@@ -41,6 +41,67 @@ split_formula <- function(design_formula) {
 }
 
 
+#' Starting values for the optimizer.
+#'
+#' Size factors start at the library sizes, and the effects at a
+#' least squares fit of the log counts to the design.
+#'
+#' @param counts A (observation x feature) count matrix.
+#' @param batch_id The batch of each observation, as an integer.
+#' @param fe_design The fixed-effects model matrix, without an intercept.
+#' @param re_design The random-effects model matrix.
+#' @param offset An optional offset for each observation.
+#'
+#' @noRd
+initial_values <- function(
+    counts,
+    batch_id,
+    fe_design,
+    re_design,
+    offset = NULL
+) {
+    if (is.null(offset)) {
+        offset <- rep(0, nrow(counts))
+    }
+
+    # Library size of each batch, adjusted for offsets
+    sf <- as.vector(
+        rowsum(rowSums(counts), batch_id) /
+            rowsum(exp(offset - max(offset)), batch_id)
+    )
+    sf <- sf / sum(sf)
+
+    # Compute log counts, adjusted for size factors and offsets
+    log_counts <- log(counts + 0.5) - log(sf[batch_id] * length(sf)) - offset
+
+    # Quick least squares fit for the effect
+    design <- cbind(fe_design, as.matrix(re_design))
+    effects <- if (ncol(design) == 0L) {
+        matrix(0, nrow = 0, ncol = ncol(counts))
+    } else {
+        # generalized inverse to identify random-effects
+        MASS::ginv(scale(design, scale = FALSE)) %*% log_counts
+    }
+    intercept <- colMeans(log_counts - design %*% effects)
+
+    # Insert initial parameters
+    init <- list(intercept = unname(intercept), raw_sf = sf, iodisp = 10)
+
+    n_fe <- ncol(fe_design)
+    n_re <- ncol(re_design)
+    if (0L < n_fe) {
+        init$fe_coefs <- unname(effects[seq_len(n_fe), , drop = FALSE])
+    }
+    if (0L < n_re) {
+        init$re_coefs <- unname(
+            effects[n_fe + seq_len(n_re), , drop = FALSE]
+        )
+    }
+
+    init
+}
+
+
 #' @title Design-informed size factor estimation
 #'
 #' @param design_formula The formula describing the experimental design.
@@ -50,14 +111,16 @@ split_formula <- function(design_formula) {
 #' @param offset An optional offset used to adjust expression estimates for each observation.
 #' @param obs_name The identifier for the observation column in 'metadata' (useful if count matrix and metadata do not share ordering).
 #' @param n_feats The number of features used during estimation.
-#' @param n_iters The number of iterations used for estimation.
-#' @param rel_tol The relative tolerance used for convergence.
+#' @param tau The global scale of the horseshoe prior on the effects (natural log
+#'  scale), smaller values shrink small effects more strongly.
+#' @param n_iters The maximum number of iterations used for estimation.
+#' @param rel_tol The relative tolerance used for convergence. Loosened
+#'  automatically if the optimizer cannot reach it.
 #' @param init_alpha The initial step-size for the optimizer, lower values
 #'  can sometimes make it easier to estimate size factors for more complex
 #'  designs.
 #' @param history_size The number of past gradient vectors stored to approximate the Hessian.
 #' @param n_threads The number of threads to use for parallel processing.
-#' @param n_tries The maximum number of times to try fitting.
 #' @param verbose The verbosity level (`1`: only errors, `2`: also allows
 #'  warnings,`3`: also allows messages, `4`: also prints additional
 #' output useful for debugging).
@@ -73,12 +136,12 @@ disize <- function(
     offset = NULL,
     obs_name = "obs_id",
     n_feats = min(10000L, ncol(counts)),
+    tau = 0.3,
     n_iters = 10000L,
     rel_tol = 1000,
     init_alpha = 1e-8,
     history_size = 10L,
     n_threads = 1L,
-    n_tries = 5L,
     verbose = 3L
 ) {
     # Argument Checks ----
@@ -156,6 +219,7 @@ disize <- function(
 
     # Allocate data for Stan ----
     stan_data <- list(n_obs = nrow(counts), n_feats = ncol(counts))
+    stan_data[["tau"]] <- tau
     stan_data[["n_batches"]] <- nlevels(metadata[[batch_name]])
     stan_data[["batch_id"]] <- as.integer(metadata[[batch_name]])
 
@@ -173,13 +237,21 @@ disize <- function(
 
     # Construct fixed-effects model matrix
     if (!base::is.null(design$fixed)) {
-        fe_design <- model.matrix(design$fixed, metadata)
+        fe_design <- stats::model.matrix(design$fixed, metadata)
+
+        # Drop the intercept, every gene already has its own
+        fe_design <- fe_design[,
+            colnames(fe_design) != "(Intercept)",
+            drop = FALSE
+        ]
 
         stan_data[["n_fe"]] <- ncol(fe_design)
         stan_data[["fe_design"]] <- fe_design
     } else {
+        fe_design <- matrix(0, nrow = stan_data$n_obs, ncol = 0)
+
         stan_data[["n_fe"]] <- 0L
-        stan_data[["fe_design"]] <- array(0, dim = c(stan_data$n_obs, 0))
+        stan_data[["fe_design"]] <- fe_design
     }
 
     # Construct random-effects model matrix
@@ -212,6 +284,8 @@ disize <- function(
         stan_data[["n_re_terms"]] <- length(remm$cnms)
         stan_data[["re_id"]] <- rep(seq_along(remm$cnms), times = diff(remm$Gp))
     } else {
+        re_design <- matrix(0, nrow = stan_data$n_obs, ncol = 0)
+
         stan_data[["n_re"]] <- 0L
         stan_data[["n_nz_re"]] <- 0L
         stan_data[["re_design_x"]] <- numeric(0)
@@ -233,121 +307,52 @@ disize <- function(
         package = "disize"
     )
 
+    # Estimate model parameters ----
+    options(cmdstanr_warn_inits = FALSE)
     if (3L <= verbose) {
-        message(
-            "Optimizing over initialization..."
-        )
+        message("Estimating size factors...")
     }
-    # Optimize over initialization
-    inits <- list()
-    grads <- numeric(3)
-    for (i in 1:n_tries) {
+
+    init <- list(initial_values(
+        counts,
+        stan_data$batch_id,
+        fe_design,
+        re_design,
+        offset
+    ))
+
+    # The line search fails when a fit is as good as rounding error allows but
+    # 'rel_tol' asks for more, so loosen the tolerance if that happens
+    for (tol in rel_tol * 10^(0:3)) {
         fit <- model$optimize(
             data = stan_data,
-            iter = 200L,
+            init = init,
+            iter = n_iters,
             threads = n_threads,
             algorithm = "lbfgs",
             init_alpha = init_alpha,
             history_size = history_size,
-            tol_rel_obj = rel_tol,
-            tol_rel_grad = rel_tol,
+            tol_rel_obj = tol,
+            tol_rel_grad = tol,
             sig_figs = 16L,
-            show_messages = FALSE
+            show_messages = (4L <= verbose),
+            refresh = ceiling(n_iters / 10)
         )
-
-        # Grab output
-        output <- capture.output(fit$output())
-        output <- output[length(output) - 2]
-
-        # Extract final iteration's gradient
-        final_gradient <- strsplit(
-            x = trimws(gsub("\\s+", " ", output)),
-            split = " "
-        )[[1]][4] |>
-            as.numeric()
-
-        # Store fit and gradient
-        inits[[i]] <- fit
-        grads[[i]] <- final_gradient
-    }
-
-    # Order fits with respect to final gradient
-    fit_order <- order(grads)
-
-    # Compute estimated maximum ETA
-    max_eta <- mean(sapply(inits, function(x) {
-        x$time()$total
-    })) /
-        200 *
-        n_iters
-
-    # Estimate model parameters ----
-    options(cmdstanr_warn_inits = FALSE)
-    if (3L <= verbose) {
-        message(
-            "Estimating size factors... (Max ETA: ~",
-            round(max_eta, 1),
-            "s)"
-        )
-    }
-
-    # Estimate fit
-    for (i in 1:n_tries) {
-        # Try fitting model
-        fit <- tryCatch(
-            expr = {
-                model$optimize(
-                    data = stan_data,
-                    init = inits[[fit_order[i]]],
-                    iter = n_iters,
-                    threads = n_threads,
-                    algorithm = "lbfgs",
-                    init_alpha = init_alpha,
-                    history_size = history_size,
-                    tol_rel_obj = rel_tol,
-                    tol_rel_grad = rel_tol,
-                    sig_figs = 16L,
-                    show_messages = (4L <= verbose),
-                    refresh = ceiling(n_iters / 10)
-                )
-            },
-            error = function(err) {
-                NULL
-            }
-        )
-
-        # Handle error case
-        if (!is.null(fit)) {
-            # Check for convergence
-            output <- utils::capture.output(fit$output())
-            if (any(grepl("Convergence detected", output))) {
-                # Extract size factors
-                sf <- fit$mle("sf")
-                names(sf) <- levels(metadata[[batch_name]])
-
-                break
-            } else if (2L <= verbose && i < n_tries) {
-                warning(
-                    "Model did not converge, retrying fit with different ",
-                    "initialization... (if you see this multiple times try ",
-                    "increasing 'n_iters')"
-                )
-            }
-        } else if (3L <= verbose && i < n_tries) {
-            message(
-                "Error during estimation, retrying fit with different ",
-                "initialization..."
-            )
-        } else {
-            stop("Model did not fit without error after ", n_tries, " tries.")
+        fitted <- all(fit$return_codes() == 0)
+        if (fitted) {
+            break
         }
+    }
+    if (!fitted) {
+        stop("Error during estimation.")
     }
 
     # Check for convergence
     output <- utils::capture.output(fit$output())
-    if (3L <= verbose && any(grepl("Convergence detected", output))) {
-        message("Finised in ", round(fit$time()$total, 1), "s!")
-    } else if (2L <= verbose) {
+    converged <- any(grepl("Convergence detected", output))
+    if (converged && 3L <= verbose) {
+        message("Finished!")
+    } else if (!converged) {
         warning("Model did not converge, try increasing 'n_iters'.")
     }
 

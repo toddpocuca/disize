@@ -31,18 +31,33 @@ This problem is overcome by constraining $\mathbf{s}$ to sum to the total number
 In other words, the estimated coefficients $\mathbf{\beta}_g, \mathbf{b}_g$ (excluding the intercept) are *sparse* across genes.
 
 We encode this assumption by placing separate horseshoe priors on each of the model coefficients.
-This structure allows different degrees of sparsity for each predictor:
+This structure shrinks small effects towards zero while leaving large effects mostly unchanged:
 
 $$\begin{aligned}
 y_{i,g} &\sim \text{NegBinom}(\mu_{i,g}, \phi) \\
 \log \mu_{i,g} &= \alpha_g + \mathbf{x}_i \mathbf{\beta}_g + \mathbf{z}_i \mathbf{b}_g + \log s_{\mathbf{m}[i]} + o_i \\
-\beta_{p,g} &\sim \text{Normal}(0, \lambda_{p,g}^{(f)} \tau_{p}^{(f)}) \\
+\beta_{p,g} &= \tilde{\beta}_{p,g} \, \lambda_{p,g}^{(f)} \, \tau, \quad \tilde{\beta}_{p,g} \sim \text{Normal}(0, 1) \\
 \lambda_{p,g}^{(f)} &\sim \text{Half-Cauchy}(0, 1) \\
-b_{k,g} &\sim \text{Normal}(0, \lambda_{\mathbf{r}[k], g}^{(r)} \tau_{\mathbf{r}[k]}^{(r)}) \\
+b_{k,g} &= \tilde{b}_{k,g} \, \lambda_{\mathbf{r}[k], g}^{(r)} \, \tau, \quad \tilde{b}_{k,g} \sim \text{Normal}(0, 1) \\
 \lambda_{j, g}^{(r)} &\sim \text{Half-Cauchy}(0, 1) \\
 \mathbf{1}^\top \mathbf{s} &= n_B
 \end{aligned}$$
 
 where $p$ indexes the fixed-effect coefficients, $k$ indexes the random-effect coefficients, $j$ indexes distinct random-effect terms, and $\mathbf{r}$ denotes the term membership structure for the random-effect coefficients.
+
+The global scale $\tau$ is fixed (`tau = 0.3` by default) rather than estimated, since the optimizer could otherwise shrink it to zero and remove every effect, or increase it indefinitely and remove the shrinkage.
+The inverse overdispersion factor $\phi$ is also restricted to be at most $500$, as it is otherwise unbounded when the design can fit every count.
+
+Given the coefficients, the local scales $\lambda$ only appear in the prior, so they can be profiled out instead of being estimated by the optimizer. 
+For $x = \beta_{p,g} / \tau$, the most probable local scale is:
+
+$$\hat{\lambda}^2 = \frac{x^2 + \sqrt{x^4 + 8x^2}}{4}$$
+
+which leaves a log prior that only depends on the coefficient (up to a constant):
+
+$$\log p(\beta_{p,g}) = -\frac{x^2}{2 \hat{\lambda}^2} - \log(1 + \hat{\lambda}^2)$$
+
+For random-effects, $x^2$ is summed over the coefficients belonging to the same term, as they share a local scale. 
+A small constant ($0.01$) is added to $x^2$ to keep the prior smooth at zero.
 
 The Stan implementation splits the data and parameter matrices into chunks gene-wise in order to evaluate all distribution statements in parallel.

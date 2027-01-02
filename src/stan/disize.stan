@@ -1,4 +1,14 @@
 functions {
+  // Horseshoe prior with the local scale (lambda) profiled out
+  real profiled_horseshoe_lpdf(vector coefs, real tau) {
+    // solve for optimal lambda
+    real x_sq = dot_self(coefs) / square(tau) + 1e-2; // + const to prevent kink at 0
+    real lambda_sq = (x_sq + sqrt(square(x_sq) + 8 * x_sq)) / 4; 
+
+    // compute horseshoe log prior at optimal lambda
+    return -x_sq / (2 * lambda_sq) - log1p(lambda_sq);
+  }
+
   real partial_posterior(
     // Thread-specific ----
     array[,] int counts_slice,
@@ -17,12 +27,11 @@ functions {
     int n_of,
     vector offsets,
     vector intercept,
-    matrix raw_fe_coefs,
-    matrix raw_re_coefs,
-    vector fe_tau,
-    matrix fe_lambda,
-    vector re_tau,
-    matrix re_lambda,
+    matrix fe_coefs,
+    matrix re_coefs,
+    real tau,
+    int n_re_terms,
+    array[] int re_start,
     vector sf,
     real iodisp
   ) {
@@ -37,16 +46,18 @@ functions {
       int feat_i = start + i - 1;
 
       // Priors
-      // Half-cauchy prior over random-effects variance
-      log_prob += cauchy_lpdf(re_lambda[ : , feat_i] | 0, 1);
-
       // Horseshoe prior over fixed-effects
-      log_prob += cauchy_lpdf(fe_lambda[ : , feat_i] | 0, 1);
-      log_prob += std_normal_lpdf(raw_fe_coefs[ : , feat_i]);
+      for (k in 1 : n_fe) {
+        log_prob += profiled_horseshoe_lpdf(fe_coefs[k : k, feat_i] | tau);
+      }
 
-      // Normal prior over (raw) random-effects
-      log_prob += std_normal_lpdf(raw_re_coefs[ : , feat_i]);
-      
+      // Horseshoe prior over random-effects, with one local scale per term
+      for (t in 1 : n_re_terms) {
+        log_prob += profiled_horseshoe_lpdf(
+          re_coefs[re_start[t] : re_start[t + 1] - 1, feat_i] | tau
+        );
+      }
+
       // Effect from the experimental design
       log_mu = rep_vector(intercept[feat_i], n_obs);
       
@@ -57,9 +68,7 @@ functions {
 
       // Fixed-effects
       if (n_fe != 0) {
-        log_mu += fe_design * (
-          raw_fe_coefs[ : , feat_i] .* (fe_lambda[ : , feat_i] .* fe_tau)
-        );
+        log_mu += fe_design * fe_coefs[ : , feat_i];
       }
 
       // Random-effects
@@ -70,7 +79,7 @@ functions {
           re_design_x,
           re_design_j,
           re_design_p,
-          raw_re_coefs[ : , feat_i] .* (re_lambda[re_id, feat_i] .* re_tau[re_id])
+          re_coefs[ : , feat_i]
         );
       }
 
@@ -113,27 +122,31 @@ data {
   // Response ----
   array[n_feats, n_obs] int<lower=0> counts; // counts matrix
 
+  // Global Shrinkage ----
+  real<lower=0> tau;
+
   // Configuration for Multi-threading ----
   int<lower=1> grainsize;
+}
+transformed data {
+  // First coefficient of each random-effects term, which are stored in order
+  array[n_re_terms + 1] int re_start = rep_array(1, n_re_terms + 1);
+  for (k in 1 : n_re) {
+    re_start[re_id[k] + 1] = k + 1;
+  }
 }
 parameters {
   // Feature Expression ----
   vector[n_feats] intercept;
-  matrix[n_fe, n_feats] raw_fe_coefs;
-  matrix[n_re, n_feats] raw_re_coefs;
+  matrix[n_fe, n_feats] fe_coefs;
+  matrix[n_re, n_feats] re_coefs;
 
   // Batch Effect ----
   simplex[n_batches] raw_sf;
 
-  // Shrinkage ----
-  vector<lower=0>[n_fe] fe_tau;
-  matrix<lower=0>[n_fe, n_feats] fe_lambda;
-
-  vector<lower=0>[n_re_terms] re_tau;
-  matrix<lower=0>[n_re_terms, n_feats] re_lambda;
-
   // Inverse Overdispersion ----
-  real<lower=0> iodisp;
+  // Capped, as it is otherwise unbounded when the design can fit every count
+  real<lower=0, upper=100> iodisp;
 }
 transformed parameters {
   // Size Factors ----
@@ -158,12 +171,11 @@ model {
     n_of,
     offsets,
     intercept,
-    raw_fe_coefs,
-    raw_re_coefs,
-    fe_tau,
-    fe_lambda,
-    re_tau,
-    re_lambda,
+    fe_coefs,
+    re_coefs,
+    tau,
+    n_re_terms,
+    re_start,
     sf,
     iodisp
   );
