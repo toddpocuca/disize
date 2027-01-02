@@ -1,13 +1,21 @@
-
 functions {
   // Horseshoe prior with the local scale (lambda) profiled out
-  real profiled_horseshoe_lpdf(vector coefs, real tau) {
+  real profiled_horseshoe_lpdf(real coef, real tau) {
     // solve for optimal lambda
-    real x_sq = dot_self(coefs) / square(tau) + 1e-2; // + const to prevent kink at 0
-    real lambda_sq = (x_sq + sqrt(square(x_sq) + 8 * x_sq)) / 4; 
+    real x_sq = square(coef / tau) + 1e-2; // + const to prevent kink at 0
+    real lambda_sq = (x_sq + sqrt(square(x_sq) + 8 * x_sq)) / 4;
 
     // compute horseshoe log prior at optimal lambda
     return -x_sq / (2 * lambda_sq) - log1p(lambda_sq);
+  }
+
+  // Normal prior with a shared inverse-gamma variance integrated out
+  real multi_cauchy_lpdf(vector coefs, real tau) {
+    int n_coefs = num_elements(coefs); // # of coefficients sharing the variance
+    real x_sq = dot_self(coefs) / square(tau);
+
+    // compute multivariate Cauchy log prior kernel
+    return -(n_coefs + 1) / 2.0 * log1p(x_sq);
   }
 
   real partial_posterior(
@@ -49,12 +57,12 @@ functions {
       // Priors
       // Horseshoe prior over fixed-effects
       for (k in 1 : n_fe) {
-        log_prob += profiled_horseshoe_lpdf(fe_coefs[k : k, feat_i] | tau);
+        log_prob += profiled_horseshoe_lpdf(fe_coefs[k, feat_i] | tau);
       }
 
-      // Horseshoe prior over random-effects, with one local scale per term
+      // Multivariate Cauchy prior over random-effects, with one variance per term
       for (t in 1 : n_re_terms) {
-        log_prob += profiled_horseshoe_lpdf(
+        log_prob += multi_cauchy_lpdf(
           re_coefs[re_start[t] : re_start[t + 1] - 1, feat_i] | tau
         );
       }

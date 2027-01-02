@@ -41,16 +41,13 @@ split_formula <- function(design_formula) {
 }
 
 
-#' Starting values for the optimizer.
-#'
-#' Size factors start at the library sizes, and the effects at a
-#' least squares fit of the log counts to the design.
+#' Compute initial parameter values for the optimizer.
 #'
 #' @param counts A (observation x feature) count matrix.
-#' @param batch_id The batch of each observation, as an integer.
+#' @param batch_id The (integer) batch membership of each observation.
 #' @param fe_design The fixed-effects model matrix, without an intercept.
 #' @param re_design The random-effects model matrix.
-#' @param offset An optional offset for each observation.
+#' @param offset An optional offset used to adjust expression estimates for each observation.
 #'
 #' @noRd
 initial_values <- function(
@@ -60,6 +57,7 @@ initial_values <- function(
     re_design,
     offset = NULL
 ) {
+    # Set offsets to zero if not present
     if (is.null(offset)) {
         offset <- rep(0, nrow(counts))
     }
@@ -74,12 +72,12 @@ initial_values <- function(
     # Compute log counts, adjusted for size factors and offsets
     log_counts <- log(counts + 0.5) - log(sf[batch_id] * length(sf)) - offset
 
-    # Quick least squares fit for the effect
+    # Quick least squares fit for the effects
     design <- cbind(fe_design, as.matrix(re_design))
     effects <- if (ncol(design) == 0L) {
         matrix(0, nrow = 0, ncol = ncol(counts))
     } else {
-        # generalized inverse to identify random-effects
+        # Generalized inverse to identify random-effects
         MASS::ginv(scale(design, scale = FALSE)) %*% log_counts
     }
     intercept <- colMeans(log_counts - design %*% effects)
@@ -91,7 +89,7 @@ initial_values <- function(
         iodisp = 10
     )
 
-    # Stan does not accept starting values for empty matrices
+    # Insert effects if present (Stan does not accept empty matrices)
     n_fe <- ncol(fe_design)
     n_re <- ncol(re_design)
     if (0L < n_fe) {
@@ -116,11 +114,11 @@ initial_values <- function(
 #' @param offset An optional offset used to adjust expression estimates for each observation.
 #' @param obs_name The identifier for the observation column in 'metadata' (useful if count matrix and metadata do not share ordering).
 #' @param n_feats The number of features used during estimation.
-#' @param tau The global scale of the horseshoe prior on the effects (natural log
-#'  scale), smaller values shrink small effects more strongly.
+#' @param tau The global scale of the priors over the effects, lower values
+#'  shrink small effects more strongly.
 #' @param n_iters The maximum number of iterations used for estimation.
-#' @param rel_tol The relative tolerance used for convergence. Loosened
-#'  automatically if the optimizer cannot reach it.
+#' @param rel_tol The relative tolerance used for convergence, automatically
+#'  loosened if the optimizer cannot reach it.
 #' @param init_alpha The initial step-size for the optimizer, lower values
 #'  can sometimes make it easier to estimate size factors for more complex
 #'  designs.
@@ -244,7 +242,7 @@ disize <- function(
     if (!base::is.null(design$fixed)) {
         fe_design <- stats::model.matrix(design$fixed, metadata)
 
-        # Drop the intercept, every gene already has its own
+        # Drop intercept (already included for each feature)
         fe_design <- fe_design[,
             colnames(fe_design) != "(Intercept)",
             drop = FALSE
@@ -318,6 +316,7 @@ disize <- function(
         message("Estimating size factors...")
     }
 
+    # Compute initial values
     init <- list(initial_values(
         counts,
         stan_data$batch_id,
@@ -326,8 +325,7 @@ disize <- function(
         offset
     ))
 
-    # The line search fails when a fit is as good as rounding error allows but
-    # 'rel_tol' asks for more, so loosen the tolerance if that happens
+    # Fit model, loosening the tolerance if the line search fails
     for (tol in rel_tol * 10^(0:3)) {
         fit <- model$optimize(
             data = stan_data,
@@ -343,6 +341,8 @@ disize <- function(
             show_messages = (4L <= verbose),
             refresh = ceiling(n_iters / 10)
         )
+
+        # Check if fitting was successful
         fitted <- all(fit$return_codes() == 0)
         if (fitted) {
             break
