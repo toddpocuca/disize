@@ -1,3 +1,4 @@
+
 functions {
   // Horseshoe prior with the local scale (lambda) profiled out
   real profiled_horseshoe_lpdf(vector coefs, real tau) {
@@ -142,7 +143,7 @@ parameters {
   matrix[n_re, n_feats] re_coefs;
 
   // Batch Effect ----
-  simplex[n_batches] raw_sf;
+  vector[n_batches] raw_sf;
 
   // Inverse Overdispersion ----
   // Capped, as it is otherwise unbounded when the design can fit every count
@@ -150,7 +151,8 @@ parameters {
 }
 transformed parameters {
   // Size Factors ----
-  vector[n_batches] sf = log(raw_sf) + log(n_batches);
+  // Adjust by the number of features to place size factors on the same scale
+  vector[n_batches] sf = log_softmax(raw_sf / sqrt(n_feats)) + log(n_batches);
 }
 model {
   // Parallel posterior eval ----

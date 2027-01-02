@@ -64,7 +64,7 @@ initial_values <- function(
         offset <- rep(0, nrow(counts))
     }
 
-    # Library size of each batch, adjusted for offsets
+    # Initialize size factors to batch-level library size adjusted by offset
     sf <- as.vector(
         rowsum(rowSums(counts), batch_id) /
             rowsum(exp(offset - max(offset)), batch_id)
@@ -85,8 +85,13 @@ initial_values <- function(
     intercept <- colMeans(log_counts - design %*% effects)
 
     # Insert initial parameters
-    init <- list(intercept = unname(intercept), raw_sf = sf, iodisp = 10)
+    init <- list(
+        intercept = unname(intercept),
+        raw_sf = log(sf) * sqrt(ncol(counts)),
+        iodisp = 10
+    )
 
+    # Stan does not accept starting values for empty matrices
     n_fe <- ncol(fe_design)
     n_re <- ncol(re_design)
     if (0L < n_fe) {
@@ -138,7 +143,7 @@ disize <- function(
     n_feats = min(10000L, ncol(counts)),
     tau = 0.3,
     n_iters = 10000L,
-    rel_tol = 1000,
+    rel_tol = 1e6,
     init_alpha = 1e-8,
     history_size = 10L,
     n_threads = 1L,
